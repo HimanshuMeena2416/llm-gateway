@@ -1,0 +1,114 @@
+# llm-gateway example configuration.
+#
+# Secrets are never stored here: `api_key_env` / `key_env` name environment
+# variables that are read once at startup. A missing variable is a boot-time
+# error, not a runtime surprise.
+
+providers:
+  # A real OpenAI-compatible endpoint.
+  openai:
+    kind: openai
+    api_key_env: OPENAI_API_KEY
+    timeout_s: 60
+    pricing:
+      prompt_per_mtok: 0.15
+      completion_per_mtok: 0.60
+
+  # Anthropic Messages API.
+  anthropic:
+    kind: anthropic
+    api_key_env: ANTHROPIC_API_KEY
+    timeout_s: 60
+    pricing:
+      prompt_per_mtok: 3.00
+      completion_per_mtok: 15.00
+
+  # Any vendor that clones the OpenAI shape: just set base_url.
+  groq:
+    kind: openai_compatible
+    api_key_env: GROQ_API_KEY
+    base_url: https://api.groq.com/openai/v1
+    pricing:
+      prompt_per_mtok: 0.05
+      completion_per_mtok: 0.08
+
+  # Deterministic, offline, zero-cost. Keep it last in a route and the gateway
+  # degrades to a canned answer instead of a 502.
+  fallback:
+    kind: echo
+    pricing:
+      prompt_per_mtok: 0.0
+      completion_per_mtok: 0.0
+
+routes:
+  # Strict order: openai first, anthropic as failover, echo as last resort.
+  fast:
+    strategy: priority
+    targets:
+      - { provider: groq,      model: llama-3.1-8b-instant, priority: 0 }
+      - { provider: openai,    model: gpt-4o-mini,          priority: 1 }
+      - { provider: fallback,  model: echo-1,               priority: 9 }
+
+  # Pick whichever target projects the lowest cost for this request.
+  cheap:
+    strategy: cheapest
+    targets:
+      - { provider: groq,   model: llama-3.1-8b-instant }
+      - { provider: openai, model: gpt-4o-mini }
+
+  # Send 90% to anthropic, 10% to openai; both remain failover for the other.
+  smart:
+    strategy: weighted
+    targets:
+      - { provider: anthropic, model: claude-sonnet-4-20250514, weight: 9 }
+      - { provider: openai,    model: gpt-4o,                   weight: 1 }
+
+  # Follow observed latency.
+  snappy:
+    strategy: lowest_latency
+    targets:
+      - { provider: groq,   model: llama-3.1-8b-instant }
+      - { provider: openai, model: gpt-4o-mini }
+
+api_keys:
+  - id: team-search
+    key_env: GATEWAY_KEY_TEAM_SEARCH
+    allowed_aliases: [fast, cheap, snappy]
+    limits:
+      rpm: 600
+      tpm: 400000
+      burst_multiplier: 1.5
+    budget:
+      soft_usd: 40
+      hard_usd: 50
+      window_s: 86400
+
+  - id: team-research
+    key_env: GATEWAY_KEY_TEAM_RESEARCH
+    limits:
+      rpm: 60
+      tpm: 200000
+    budget:
+      hard_usd: 200
+      window_s: 86400
+
+cache:
+  enabled: true
+  ttl_s: 300
+  max_entries: 4096
+  # Only deterministic requests are cached; raise this and you turn a sampling
+  # endpoint into a constant.
+  max_temperature: 0.0
+
+retry:
+  max_attempts: 3
+  base_delay_s: 0.2
+  max_delay_s: 8.0
+  jitter: true
+
+circuit_breaker:
+  failure_threshold: 5
+  success_threshold: 2
+  reset_timeout_s: 20
+  max_reset_timeout_s: 300
+  half_open_max_calls: 3

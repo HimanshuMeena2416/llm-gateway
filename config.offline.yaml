@@ -1,0 +1,55 @@
+# A fully offline configuration: no API keys, no network.
+#
+# This is what `make check`, `make serve-offline` and CI use. It exercises the
+# same code paths as a real deployment -- routing, retries, breakers, limits,
+# caching, budgets -- with deterministic in-process providers.
+
+providers:
+  stable:
+    kind: echo
+    pricing: { prompt_per_mtok: 1.00, completion_per_mtok: 2.00 }
+
+  # Fails its first two calls on every process, then recovers: shows retry.
+  flaky:
+    kind: echo
+    fail_times: 2
+    pricing: { prompt_per_mtok: 0.10, completion_per_mtok: 0.20 }
+
+  # Permanently down: shows circuit breaking and failover.
+  broken:
+    kind: echo
+    always_fail: true
+    fault: timeout
+
+routes:
+  fast:
+    strategy: priority
+    targets:
+      - { provider: stable, model: stable-1, priority: 0 }
+      - { provider: flaky,  model: flaky-1,  priority: 1 }
+
+  resilient:
+    strategy: priority
+    targets:
+      - { provider: broken, model: broken-1, priority: 0 }
+      - { provider: stable, model: stable-1, priority: 1 }
+
+  cheap:
+    strategy: cheapest
+    targets:
+      - { provider: stable, model: stable-1 }
+      - { provider: flaky,  model: flaky-1 }
+
+cache:
+  enabled: true
+  ttl_s: 60
+  max_entries: 256
+
+retry:
+  max_attempts: 3
+  base_delay_s: 0.05
+  jitter: true
+
+circuit_breaker:
+  failure_threshold: 3
+  reset_timeout_s: 10
